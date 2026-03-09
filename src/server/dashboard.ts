@@ -70,13 +70,59 @@ function serveHTML(res: http.ServerResponse) {
   res.end(fs.readFileSync(filePath, "utf-8"));
 }
 
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
+  });
+}
+
 export function startDashboard(port = 3333): http.Server {
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://localhost:${port}`);
     const p = url.pathname;
 
+    // CORS preflight
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+      });
+      return res.end();
+    }
+
     if (p === "/api/workflows") {
       return json(res, loadWorkflows());
+    }
+
+    // POST /api/run — start a workflow run
+    if (p === "/api/run" && req.method === "POST") {
+      try {
+        const body = JSON.parse(await readBody(req));
+        const { workflowId, task } = body as { workflowId?: string; task?: string };
+        if (!workflowId || !task) return json(res, { error: "workflowId and task required" }, 400);
+        const { runWorkflow } = await import("../installer/run.js");
+        const result = await runWorkflow({ workflowId, taskTitle: task });
+        return json(res, result);
+      } catch (err) {
+        return json(res, { error: err instanceof Error ? err.message : String(err) }, 500);
+      }
+    }
+
+    // POST /api/stop — cancel a workflow run
+    if (p === "/api/stop" && req.method === "POST") {
+      try {
+        const body = JSON.parse(await readBody(req));
+        const { runId } = body as { runId?: string };
+        if (!runId) return json(res, { error: "runId required" }, 400);
+        const { stopWorkflow } = await import("../installer/status.js");
+        const result = await stopWorkflow(runId);
+        return json(res, result);
+      } catch (err) {
+        return json(res, { error: err instanceof Error ? err.message : String(err) }, 500);
+      }
     }
 
     const eventsMatch = p.match(/^\/api\/runs\/([^/]+)\/events$/);
